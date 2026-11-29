@@ -89,3 +89,23 @@ test('Firestore adapter queries only named collections, filters inactive, strips
   assert.deepEqual(await db.items('ai-menu'),[{topicId:'ai-menu',id:'a',text:'中文',sizeLevel:2,baseWeight:0.5}]);
   assert.equal(oauth,1);
 });
+
+test('upstream diagnostics distinguish OAuth and Firestore without leaking response or credentials',async(t)=>{
+  const logs=[];
+  t.mock.method(console,'warn',msg=>logs.push(JSON.parse(msg)));
+  const oauthFail=async()=>json({error:'invalid_grant',error_description:'DO_NOT_LOG_PRIVATE'},400);
+  await assert.rejects(googleAccessToken(googleEnv,oauthFail),{code:'UPSTREAM_UNAVAILABLE'});
+  const db=makeFirestore(googleEnv,async(url)=>{
+    if(url.includes('oauth2.googleapis.com'))return json({access_token:'DO_NOT_LOG_TOKEN'});
+    return json({error:{status:'PERMISSION_DENIED',message:'DO_NOT_LOG_PRIVATE',details:[{reason:'SERVICE_DISABLED',metadata:{secret:'DO_NOT_LOG_PRIVATE'}}]}},403);
+  });
+  await assert.rejects(db.topics(),{code:'UPSTREAM_UNAVAILABLE'});
+  const network=makeFirestore(googleEnv,async()=>{throw Error('DO_NOT_LOG_PRIVATE');});
+  await assert.rejects(network.topics(),{code:'UPSTREAM_UNAVAILABLE'});
+  assert.deepEqual(logs,[
+    {event:'UPSTREAM_FAILURE',stage:'google_oauth',httpStatus:400,code:'invalid_grant'},
+    {event:'UPSTREAM_FAILURE',stage:'firestore_read',httpStatus:403,code:'PERMISSION_DENIED',reason:'SERVICE_DISABLED'},
+    {event:'UPSTREAM_FAILURE',stage:'google_oauth',code:'NETWORK_ERROR'}
+  ]);
+  assert.ok(!JSON.stringify(logs).includes('DO_NOT_LOG'));
+});

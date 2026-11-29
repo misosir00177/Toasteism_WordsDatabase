@@ -23,16 +23,41 @@ function b64url(bytes) {
   return btoa(s).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
 const encode = value => b64url(encoder.encode(JSON.stringify(value)));
+// Log only fixed labels, HTTP status and allowlisted Google error codes.
+const OAUTH_CODES = new Set(['invalid_grant','invalid_client','invalid_request','unauthorized_client','unsupported_grant_type','invalid_scope','access_denied','temporarily_unavailable','server_error']);
+const FIRESTORE_CODES = new Set(['PERMISSION_DENIED','UNAUTHENTICATED','NOT_FOUND','INVALID_ARGUMENT','FAILED_PRECONDITION','RESOURCE_EXHAUSTED','UNAVAILABLE','DEADLINE_EXCEEDED','INTERNAL','UNKNOWN','ABORTED','OUT_OF_RANGE','UNIMPLEMENTED','CANCELLED']);
+const GOOGLE_REASONS = new Set(['SERVICE_DISABLED','IAM_PERMISSION_DENIED','ACCESS_TOKEN_SCOPE_INSUFFICIENT','RATE_LIMIT_EXCEEDED','BILLING_DISABLED','CONSUMER_INVALID']);
+function upstreamLog(data) {
+  console.warn(JSON.stringify({ event: 'UPSTREAM_FAILURE', ...data }));
+}
 async function fetchJson(fetcher, url, options, allowed404 = false) {
+  const stage = url === TOKEN_URL ? 'google_oauth' : 'firestore_read';
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 8000);
   try {
     const response = await fetcher(url, { ...options, signal: abort.signal, redirect: 'error' });
     if (allowed404 && response.status === 404) return null;
-    if (!response.ok) throw new ApiError(502, 'UPSTREAM_UNAVAILABLE');
-    return await response.json();
+    if (!response.ok) {
+      let code = 'UNRECOGNIZED', reason;
+      try {
+        const body = await response.json();
+        if (stage === 'google_oauth' && OAUTH_CODES.has(body?.error)) code = body.error;
+        if (stage === 'firestore_read') {
+          if (FIRESTORE_CODES.has(body?.error?.status)) code = body.error.status;
+          const details = body?.error?.details;
+          if (Array.isArray(details)) {
+            reason = details.find(d => GOOGLE_REASONS.has(d?.reason))?.reason;
+          }
+        }
+      } catch { /* No upstream body or exception text is logged. */ }
+      upstreamLog({ stage, httpStatus: response.status, code, ...(reason ? { reason } : {}) });
+      throw new ApiError(502, 'UPSTREAM_UNAVAILABLE');
+    }
+    try { return await response.json(); }
+    catch { upstreamLog({ stage, httpStatus: response.status, code: 'INVALID_JSON' }); throw new ApiError(502, 'UPSTREAM_UNAVAILABLE'); }
   } catch (err) {
     if (err instanceof ApiError) throw err;
+    upstreamLog({ stage, code: abort.signal.aborted ? 'TIMEOUT' : 'NETWORK_ERROR' });
     throw new ApiError(502, 'UPSTREAM_UNAVAILABLE');
   } finally { clearTimeout(timer); }
 }
