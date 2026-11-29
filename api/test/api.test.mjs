@@ -15,15 +15,15 @@ test('health works without secrets; not a Firestore health check', async()=>{
   const r=await handler(request('/api/v1/health'),{});
   assert.equal(r.status,200); assert.equal((await r.json()).status,'ok');
 });
-test('public read endpoints require no token; unknown routes and writes rejected',async()=>{
+test('public read endpoints require no token; unsupported methods rejected',async()=>{
   for (const path of ['/api/v1/topics','/api/v1/topics/ai-menu','/api/v1/snapshot']) {
     const req=request(path);
     assert.equal(req.headers.get('Authorization'),null);
     assert.equal((await handler(req,env)).status,200);
-    for (const method of ['POST','PUT','PATCH','DELETE']) {
-      assert.equal((await handler(request(path,method),env)).status,405);
-    }
+    assert.equal((await handler(request(path,'PUT'),env)).status,405);
   }
+  assert.equal((await handler(request('/api/v1/topics','POST'),env)).status,503);
+  assert.equal((await handler(request('/api/v1/topics/ai-menu','DELETE'),env)).status,405);
   assert.equal((await handler(request('/api/v1/admins'),env)).status,404);
   assert.equal((await handler(request('/api/v1/contentItems'),env)).status,404);
   // Public client access does not remove the private upstream credential requirement.

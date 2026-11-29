@@ -1,14 +1,15 @@
-// Cloudflare Workers: public, read-only TouchDesigner API.
+// Cloudflare Workers: public exhibition reads and protected management writes.
+import { managementRoutes, makeWriter, requireWriteToken, ITEM_ID } from './management.mjs';
 const SCHEMA = 1;
 const MAX_DOCS = 5000;
 const TOPIC = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const encoder = new TextEncoder();
 
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(status, code) { super(code); this.status = status; this.code = code; }
 }
-function reply(body, status = 200, extra = {}) {
+export function reply(body, status = 200, extra = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...extra },
@@ -71,17 +72,17 @@ function topicDoc(doc) {
   if (!TOPIC.test(topicId) || typeof name !== 'string' || !name.trim() || name.length > 60) invalid();
   return { topicId, name };
 }
-function itemDoc(doc) {
+function itemDoc(doc, includeInactive = false) {
   const id = docId(doc, 'contentItems'), f = doc.fields || {};
   if (typeof f.isActive?.booleanValue !== 'boolean') invalid();
-  if (!f.isActive.booleanValue) return null;
+  if (!f.isActive.booleanValue && !includeInactive) return null;
   const topicId = f.topicId?.stringValue, text = f.text?.stringValue;
   const sizeLevel = Number(f.sizeLevel?.integerValue);
   const raw = f.baseWeight?.doubleValue ?? f.baseWeight?.integerValue;
   const baseWeight = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '') ? Number(raw) : NaN;
   if (typeof topicId !== 'string' || !TOPIC.test(topicId) || typeof text !== 'string' || !text.trim() || text.length > 120 ||
       ![1, 2, 3].includes(sizeLevel) || !Number.isFinite(baseWeight) || baseWeight < 0 || baseWeight > 1) invalid();
-  return { topicId, id, text, sizeLevel, baseWeight };
+  return { topicId, id, text, sizeLevel, baseWeight, ...(includeInactive ? { isActive: f.isActive.booleanValue } : {}) };
 }
 const itemOutput = ({ id, text, sizeLevel, baseWeight }) => ({ id, text, sizeLevel, baseWeight });
 const sortedItems = items => items.filter(Boolean).sort((a, b) => compare(a.id, b.id));
@@ -129,10 +130,17 @@ export function makeFirestore(env, fetcher = fetch) {
       if (topic.topicId !== topicId) invalid();
       return topic;
     },
-    async items(topicId) {
+    async item(id, includeInactive = false) {
+      const doc = await call('/contentItems/' + encodeURIComponent(id), 'GET', undefined, true);
+      if (!doc) return null;
+      const result = itemDoc(doc, includeInactive);
+      if (result && result.id !== id) invalid();
+      return result;
+    },
+    async items(topicId, includeInactive = false) {
       // Single equality avoids requiring a new compound Firestore index.
-      const filter = topicId ? eq('topicId', { stringValue: topicId }) : eq('isActive', { booleanValue: true });
-      const items = sortedItems((await query('contentItems', itemFields, filter)).map(itemDoc));
+      const filter = topicId ? eq('topicId', { stringValue: topicId }) : includeInactive ? undefined : eq('isActive', { booleanValue: true });
+      const items = sortedItems((await query('contentItems', itemFields, filter)).map(doc => itemDoc(doc, includeInactive)));
       assertUnique(items, 'id');
       if (topicId && items.some(item => item.topicId !== topicId)) invalid();
       return items;
@@ -140,15 +148,37 @@ export function makeFirestore(env, fetcher = fetch) {
   };
 }
 
-export function makeHandler({ store = makeFirestore, clock = () => new Date().toISOString() } = {}) {
+export function makeHandler({ store = makeFirestore, writer = makeWriter, clock = () => new Date().toISOString() } = {}) {
   return async function handle(request, env) {
     try {
-      if (request.method !== 'GET') return reply({ error: 'METHOD_NOT_ALLOWED' }, 405, { Allow: 'GET' });
-      const path = new URL(request.url).pathname;
+      const url = new URL(request.url);
+      const path = url.pathname;
+      if (request.method !== 'GET') return await managementRoutes(request, env, writer);
       if (path === '/api/v1/health') return reply({ status: 'ok', schemaVersion: SCHEMA });
       const match = path.match(/^\/api\/v1\/topics\/([a-z0-9]+(?:-[a-z0-9]+)*)$/);
-      if (!match && !['/api/v1/topics', '/api/v1/snapshot'].includes(path)) return reply({ error: 'NOT_FOUND' }, 404);
+      const itemMatch = path.match(/^\/api\/v1\/content-items\/([^/]+)$/);
+      const itemList = path === '/api/v1/content-items';
+      if (itemMatch && (!ITEM_ID.test(itemMatch[1]) || itemMatch[1] === 'batch')) return reply({ error: 'NOT_FOUND' }, 404);
+      if (!match && !itemMatch && !itemList && !['/api/v1/topics', '/api/v1/snapshot'].includes(path)) return reply({ error: 'NOT_FOUND' }, 404);
+      let includeInactive = false;
+      if (itemMatch || itemList) {
+        for (const key of url.searchParams.keys()) if (!['includeInactive', ...(itemList ? ['topicId'] : [])].includes(key) || url.searchParams.getAll(key).length !== 1) return reply({error:'INVALID_QUERY'},400);
+        const flag = url.searchParams.get('includeInactive');
+        if (flag !== null && !['true','false'].includes(flag)) return reply({error:'INVALID_QUERY'},400);
+        includeInactive = flag === 'true';
+        if (includeInactive) await requireWriteToken(request, env);
+      }
       const db = store(env);
+      if (itemList) {
+        const topicId = url.searchParams.get('topicId');
+        if (topicId !== null && !TOPIC.test(topicId)) return reply({error:'INVALID_QUERY'},400);
+        if (topicId && !await db.topic(topicId)) return reply({error:'TOPIC_NOT_FOUND'},404);
+        return reply({schemaVersion:SCHEMA,items:await db.items(topicId || undefined, includeInactive)});
+      }
+      if (itemMatch) {
+        const item = await db.item(itemMatch[1], includeInactive);
+        return item ? reply({schemaVersion:SCHEMA,item}) : reply({error:'CONTENT_NOT_FOUND'},404);
+      }
       if (path === '/api/v1/topics') return reply({ schemaVersion: SCHEMA, topics: await db.topics() });
       if (match) {
         const topicId = match[1];

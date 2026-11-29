@@ -1,38 +1,79 @@
-# Toast(e)ism REST API (v0.1 development)
- 
-Cloudflare Workers serves a **public, read-only** HTTPS JSON API for TouchDesigner. Client authentication is intentionally not required. Anyone who knows the URL can read all exposed topics and active content, including text, sizeLevel and baseWeight; do not store private or unpublished information in these exposed records. Firebase Hosting, Firebase Auth, Firestore and the existing React app remain unchanged. No D1 or KV. The Worker is **not yet deployed**. This branch must not be merged or released before live integration review.
+# Toast(e)ism Content Management API (v0.2 development)
 
-## Contract
-| Method | Path | Authentication | Response |
+Cloudflare Workers provides public exhibition reads and protected management writes. Existing Firebase Hosting, Firebase Auth, Firestore Rules and React app remain unchanged. No D1/KV. Not deployed.
+
+## API v1
+
+| Method | Path | Access | Purpose |
 | --- | --- | --- | --- |
-| GET | /api/v1/health | none | status, schemaVersion; worker liveness only |
-| GET | /api/v1/topics | none (public) | schemaVersion, topics [{topicId,name}] |
-| GET | /api/v1/topics/:id | none (public) | existing single-topic export format |
-| GET | /api/v1/snapshot | none (public) | schemaVersion, generatedAt, topics [{topicId,name,items}] |
+| GET | /api/v1/health | Public | Worker liveness only |
+| GET | /api/v1/topics | Public | All topics: topicId, name |
+| GET | /api/v1/topics/:id | Public | Active items for one topic, existing TD export contract |
+| GET | /api/v1/snapshot | Public | Full exhibition snapshot, active items |
+| GET | /api/v1/content-items | Public | Active items across topics; optional ?topicId=ai-menu |
+| GET | /api/v1/content-items/:id | Public | Active item; inactive appears as 404 |
+| POST | /api/v1/topics | Write token | Create topic |
+| PATCH | /api/v1/topics/:id | Write token | Rename topic |
+| POST | /api/v1/content-items | Write token | Create content |
+| PATCH | /api/v1/content-items/:id | Write token | Update content fields |
+| DELETE | /api/v1/content-items/:id | Write token + opt-in | Hard delete content (disabled by default) |
+| POST | /api/v1/content-items/batch | Write token | Create 1–20 items atomically |
+| PATCH | /api/v1/content-items/batch | Write token | Patch 1–20 items atomically |
+| DELETE | /api/v1/topics/:id | Not supported | Reserved; existing rules prohibit topic deletion |
 
-Single-topic format matches examples/td-export-example.json. Items contain only id, text, sizeLevel, baseWeight; disabled items omitted, sorted by ID. Empty topics are valid. Missing topic is 404. Invalid/oversized upstream data fails rather than returning a truncated snapshot. 5000 documents per query is an initial safety ceiling, not a Firestore limit. Snapshot uses two queries and is not a transactional point-in-time view. No writes, no arbitrary collection selector. Responses are no-store. 405 non-GET; 502 upstream failure; 503 misconfiguration/limit. No CORS needed for TD's Python client.
+The two content-item GET routes also accept ?includeInactive=true with the write token; protected output includes isActive. All normal TD GET requests remain token-free. Public reads expose topic IDs/names and all active content (id, topicId where relevant, text, sizeLevel, baseWeight), including all topics in snapshot. No access to admins or arbitrary collections.
 
-## Development (no credentials needed)
-Node 22+; from repository root:
-```sh
-cd api
-npm test
+### JSON examples
+
+POST /api/v1/topics
+```json
+{"topicId":"ai-menu","name":"AI 菜單"}
 ```
-No runtime npm dependencies. Wrangler 4 is fetched on demand for dev/deploy; pin an exact reviewed release before production. Tests use synthetic data and a temporary RSA key. They do not verify real cloud connectivity.
+PATCH /api/v1/topics/ai-menu
+```json
+{"name":"AI 生成菜單"}
+```
+POST /api/v1/content-items
+```json
+{"topicId":"ai-menu","text":"節省菜單製作成本","sizeLevel":3,"baseWeight":0.8,"isActive":true}
+```
+PATCH /api/v1/content-items/example-k001
+```json
+{"baseWeight":0.45,"isActive":false}
+```
+POST /api/v1/content-items/batch
+```json
+{"items":[{"id":"import-001","topicId":"ai-menu","text":"測試甲","sizeLevel":2,"baseWeight":0.4,"isActive":true},{"id":"import-002","topicId":"ai-menu","text":"測試乙","sizeLevel":1,"baseWeight":0.6,"isActive":true}]}
+```
+PATCH /api/v1/content-items/batch
+```json
+{"items":[{"id":"import-001","changes":{"baseWeight":0.6}},{"id":"import-002","changes":{"isActive":false}}]}
+```
 
-## Cloud setup (manual, not performed)
-1. In Google Cloud project toasteismwordsdatabase, create a **dedicated** read-only service account (Cloud Datastore Viewer / roles/datastore.viewer; scope to the relevant database if supported). Do not reuse the Firebase Hosting deploy account. Service account OAuth requests are authorized by IAM, not Firestore Security Rules; viewer permissions may cover other collections in the database, so protect the key and review IAM. Worker only accesses topics/contentItems. Consider a keyless identity design for longer-term production.
-2. If service account key creation is permitted, download JSON securely and put it in Worker secret GOOGLE_SERVICE_ACCOUNT_JSON, not in Git. Rotate/revoke the Google key when needed. Never share it with TD. No TD_API_TOKEN is required.
-3. Install/authenticate Wrangler, copy .dev.vars.example to .dev.vars for private local testing. Replace placeholders; use the full JSON as a single quoted value. Use a separate dev project or test data as appropriate. Keep .dev.vars ignored.
-4. From api/, run npm run dev. Check /api/v1/health, then public data endpoints. Configure the Worker and secrets in Cloudflare before public release. For manual deployment, use Wrangler secrets (wrangler secret put NAME), or create the worker in the dashboard first; run npm run deploy only with approval. Health only verifies execution, not credentials or Firestore.
-5. TD only requires the HTTPS origin (TD_API_BASE_URL). Web Client DAT can send GET without an Authorization header; optionally add Accept: application/json. Check anonymous reads, denied write methods, disabled items, nonexistent topic, offline and stale-cache handling before release.
-6. **Before public release:** confirm all returned data may be publicly disclosed. Configure request-rate protection and monitor Worker and Firestore usage; consider a short edge cache if acceptable for exhibit freshness. Currently every data request may query Firestore and responses remain no-store. No rate limiter or edge cache has been implemented. Firebase Auth and Firestore Rules remain unchanged; the Worker alone uses private service-account OAuth.
+Write requests require Authorization: Bearer <API_WRITE_TOKEN> and JSON content type for POST/PATCH. DELETE does not need a body. Create returns 201 and ID/topicId or ids/count; patch/delete returns 200 with success, ID(s) and commitTime. Single-topic and snapshot formats are unchanged. New content list returns schemaVersion/items; detail returns schemaVersion/item.
 
-## TD startup + event + offline
-See ../examples/td_api_client.py for a Python standard-library reference client. It uses a worker thread for network operations; TD should poll the Future from its main thread and apply valid data only at the next safe interaction boundary. A good full snapshot is saved atomically and a failed fetch cannot replace it. Ship an independently validated default snapshot with the exhibition; if no network/cache/default data is available, expose a recoverable unavailable state instead of inventing content. No actual .toe project is modified.
+All create fields required except content id, generated as UUID by default. Optional caller-specified id is recommended for reliable import/retry; duplicates reject rather than overwrite (409 or 404 as reported by upstream). A timeout can leave commit outcome uncertain; inspect the supplied ID before retrying POST. IDs are immutable; topicId lowercase slug, content id letters/digits/underscore/hyphen, max 128, reserved batch. Name 1–60 and text 1–120 UTF-16 code units, trimmed; sizeLevel integer 1–3; baseWeight finite number 0–1; isActive boolean. Unknown or immutable fields rejected. PATCH only changes provided fields. Server timestamps generated by Firestore; createdAt preserved on patch. New/changed topicId must refer to an existing topic. Topic deletion remains prohibited by the app/API; administrators must not delete topics out of band. Topic existence lookup and commit are separate; this assumption matters if topic deletion is ever enabled.
+
+Batch uses Firestore documents:commit (atomic writes, not batchWrite). Max 20 entries; duplicate IDs reject, preconditions prevent create overwrite and update upsert. Body limit 64 KiB. No partial success. Errors: 400 invalid body/query, 401 wrong/missing token (when configured), 403 delete disabled, 404 missing document, 405 unsupported method, 409 upstream conflict/precondition, 413 body too large, 415 JSON required, 502 upstream error, 503 missing config/limit. Error responses never contain credentials. Public query ceiling remains 5000 documents, snapshot not transactional. Responses no-store. No edge rate limiter or cache yet; configure rate protection and monitor Firestore usage before release.
+
+## Dev and cloud setup
+
+From api/: npm test (Node 22+). Python cache tests: python -m unittest discover -s examples -p 'test_td_api_client.py' from root. Tests use mock responses, not live Firestore. No runtime npm dependencies. Pin Wrangler version before release.
+
+Use distinct Google service accounts in the same project:
+- GOOGLE_SERVICE_ACCOUNT_JSON: read-only identity, Cloud Datastore Viewer.
+- GOOGLE_WRITE_SERVICE_ACCOUNT_JSON: separate writer with only required Firestore entity read/create/update permissions (and delete only if explicitly approved). Review custom IAM roles and database scope; avoid Owner/Editor and the Hosting deploy account. IAM bypasses Firestore Security Rules; these roles may cover other collections; enforce endpoint allowlists in Worker and protect keys.
+- API_WRITE_TOKEN: random 32+ printable ASCII characters (recommend 32 random bytes hex), a Worker Secret only. Not required by normal TD reads. Treat as admin-level content credential; don't store in Git or shared .toe. Rotate if exposed.
+- ENABLE_CONTENT_DELETE: omitted/false by default. Set true only after approval and granting appropriate IAM permissions. Prefer PATCH isActive=false for routine content removal.
+
+Use .dev.vars.example as local template; never commit .dev.vars or service account keys. Configure Worker secrets via Wrangler or dashboard. Deploy health first, then verify live reads and authorized writes against a separate test project/data before public release. Do not deploy from this branch without review. Confirm public data eligibility and rate limiting; ensure real credentials do not overlap. Health does not verify Firestore.
+
+## TouchDesigner
+Web Client DAT GET without Authorization remains supported; examples/td_api_client.py implements startup snapshot, event refresh and durable offline cache. For authorized writing use separate request headers and do not save the token in the .toe. No TD project modified. Refresh at safe interaction boundaries. Ship independently verified default JSON; a failed request cannot overwrite last-known-good data.
 
 ## References
 - https://firebase.google.com/docs/firestore/use-rest-api
+- https://firebase.google.com/docs/firestore/reference/rest/v1/Write
+- https://docs.cloud.google.com/firestore/docs/reference/rest/v1/projects.databases.documents/commit
 - https://firebase.google.com/docs/firestore/security/iam
-- https://developers.google.com/identity/protocols/oauth2/service-account
 - https://developers.cloudflare.com/workers/configuration/secrets/
