@@ -96,6 +96,7 @@ const json=(obj,status=200)=>new Response(JSON.stringify(obj),{status});
 test('writer uses separate credentials, server timestamps, masks, existence preconditions and atomic commit',async()=>{
   const commits=[];let oauth=0,topicChecks=0;
   const fetcher=async(url,opts)=>{
+    assert.equal(opts.redirect,'manual');
     if(url==='https://oauth2.googleapis.com/token'){
       oauth++;
       const payload=JSON.parse(Buffer.from(opts.body.get('assertion').split('.')[1],'base64url'));
@@ -130,4 +131,16 @@ test('missing topic prevents batch commit; upstream conflicts never report succe
   await assert.rejects(db.createItems([{id:'one',fields:item}]),{code:'TOPIC_NOT_FOUND'});
   assert.equal(committed,false);
   await assert.rejects(db.createTopic('duplicate','test'),{code:'WRITE_CONFLICT'});
+});
+
+test('writer rejects a redirect without forwarding credentials',async()=>{
+  let calls=0;
+  const db=makeWriter(fsEnv,async(url,opts)=>{
+    calls++;assert.equal(opts.redirect,'manual');
+    if(url==='https://oauth2.googleapis.com/token')return json({access_token:'mock-access'});
+    assert.ok(url.endsWith(':commit'));
+    return new Response(null,{status:302,headers:{Location:'https://unexpected.invalid/'}});
+  });
+  await assert.rejects(db.createTopic('new','test'),{code:'UPSTREAM_UNAVAILABLE'});
+  assert.equal(calls,2);
 });

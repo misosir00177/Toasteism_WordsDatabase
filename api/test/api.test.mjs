@@ -109,3 +109,20 @@ test('upstream diagnostics distinguish OAuth and Firestore without leaking respo
   ]);
   assert.ok(!JSON.stringify(logs).includes('DO_NOT_LOG'));
 });
+
+test('Worker-compatible manual redirect mode rejects redirects for OAuth and Firestore',async(t)=>{
+  t.mock.method(console,'warn',()=>{});
+  let calls=0;
+  const redirect=()=>new Response(null,{status:302,headers:{Location:'https://unexpected.invalid/'}});
+  await assert.rejects(googleAccessToken(googleEnv,async(url,opts)=>{
+    calls++;assert.equal(url,'https://oauth2.googleapis.com/token');assert.equal(opts.redirect,'manual');return redirect();
+  }),{code:'UPSTREAM_UNAVAILABLE'});
+  assert.equal(calls,1);
+  const db=makeFirestore(googleEnv,async(url,opts)=>{
+    calls++;assert.equal(opts.redirect,'manual');
+    if(url.includes('oauth2.googleapis.com'))return json({access_token:'mock-access'});
+    assert.ok(url.endsWith(':runQuery'));return redirect();
+  });
+  await assert.rejects(db.topics(),{code:'UPSTREAM_UNAVAILABLE'});
+  assert.equal(calls,3);
+});

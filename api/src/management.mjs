@@ -107,7 +107,7 @@ export function makeWriter(env, fetcher=fetch) {
     const ctrl=new AbortController(), timer=setTimeout(()=>ctrl.abort(),8000);
     try {
       const r=await fetcher(root+path,{method,headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
-          ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:ctrl.signal,redirect:'error'});
+          ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:ctrl.signal,redirect:'manual'});
       if(!r.ok){
         let status;try{status=(await r.json()).error?.status;}catch{}
         if(r.status===404 || status==='NOT_FOUND') fail(404,'DOCUMENT_NOT_FOUND');

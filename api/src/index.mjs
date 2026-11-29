@@ -35,7 +35,9 @@ async function fetchJson(fetcher, url, options, allowed404 = false) {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 8000);
   try {
-    const response = await fetcher(url, { ...options, signal: abort.signal, redirect: 'error' });
+    // Workers rejects redirect:"error". Manual mode prevents credentials from
+    // being forwarded to redirected hosts; non-2xx responses fail below.
+    const response = await fetcher(url, { ...options, signal: abort.signal, redirect: 'manual' });
     if (allowed404 && response.status === 404) return null;
     if (!response.ok) {
       let code = 'UNRECOGNIZED', reason;
