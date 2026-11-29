@@ -2,8 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeHandler, makeFirestore, googleAccessToken } from '../src/index.mjs';
 import { generateKeyPairSync, verify } from 'node:crypto';
-const token = 'test-only-token-not-a-real-secret-1234';
-const env = { TD_API_TOKEN: token };
+const env = {};
 const items = [
   { topicId:'ai-menu', id:'b', text:'測試乙', sizeLevel:2, baseWeight:0.5 },
   { topicId:'ai-menu', id:'a', text:'測試甲', sizeLevel:3, baseWeight:0.8 },
@@ -11,16 +10,26 @@ const items = [
 const topics = [{topicId:'ai-menu',name:'AI 菜單'},{topicId:'empty',name:'空議題'}];
 const store = () => ({topics:async()=>topics, topic:async id=>topics.find(t=>t.topicId===id), items:async id=>items.filter(i=>!id||i.topicId===id)});
 const handler = makeHandler({store,clock:()=> '2026-10-26T12:00:00.000Z'});
-const request = (path, auth = token, method = 'GET') => new Request('https://example.invalid'+path,{method,headers:auth?{Authorization:'Bearer '+auth}:{}});
+const request = (path, method = 'GET') => new Request('https://example.invalid'+path,{method});
 test('health works without secrets; not a Firestore health check', async()=>{
-  const r=await handler(request('/api/v1/health',null),{});
+  const r=await handler(request('/api/v1/health'),{});
   assert.equal(r.status,200); assert.equal((await r.json()).status,'ok');
 });
-test('auth fails closed, unknown route and write rejected',async()=>{
-  for(const auth of [null,'wrong']) assert.equal((await handler(request('/api/v1/topics',auth),env)).status,401);
-  assert.equal((await handler(request('/api/v1/topics'),{})).status,503);
-  assert.equal((await handler(request('/api/v1/topics',token,'POST'),env)).status,405);
+test('public read endpoints require no token; unknown routes and writes rejected',async()=>{
+  for (const path of ['/api/v1/topics','/api/v1/topics/ai-menu','/api/v1/snapshot']) {
+    const req=request(path);
+    assert.equal(req.headers.get('Authorization'),null);
+    assert.equal((await handler(req,env)).status,200);
+    for (const method of ['POST','PUT','PATCH','DELETE']) {
+      assert.equal((await handler(request(path,method),env)).status,405);
+    }
+  }
   assert.equal((await handler(request('/api/v1/admins'),env)).status,404);
+  assert.equal((await handler(request('/api/v1/contentItems'),env)).status,404);
+  // Public client access does not remove the private upstream credential requirement.
+  const r=await makeHandler()(request('/api/v1/topics'),{});
+  assert.equal(r.status,503);
+  assert.deepEqual(await r.json(),{error:'FIRESTORE_NOT_CONFIGURED'});
 });
 test('topic list and legacy export contract',async()=>{
   assert.deepEqual(await (await handler(request('/api/v1/topics'),env)).json(),{schemaVersion:1,topics});

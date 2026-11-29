@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch, MagicMock
 from pathlib import Path
 from td_api_client import TDClient
 
@@ -18,6 +19,17 @@ class TestCache(unittest.TestCase):
     def tearDown(self):
         self.client.close()
         self.tmp.cleanup()
+    def test_public_http_request_without_token(self):
+        self.client.base_url="https://example.invalid"
+        response=MagicMock()
+        response.status=200
+        response.read.return_value=json.dumps(SNAP).encode("utf-8")
+        with patch("td_api_client.build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value=response
+            self.assertEqual(self.client._request("/api/v1/snapshot"),SNAP)
+            req=opener.return_value.open.call_args.args[0]
+            self.assertIsNone(req.get_header("Authorization"))
+            self.assertEqual(req.get_header("Accept"),"application/json")
     def test_startup_fallback_and_network(self):
         self.assertEqual(self.client.source,"default")
         self.client._request=lambda _: SNAP

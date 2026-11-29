@@ -82,17 +82,16 @@ def _single(data, expected):
 
 
 class _NoRedirect(HTTPRedirectHandler):
-    # Prevent forwarding the bearer token to an unexpected redirect target.
+    # Require the configured HTTPS origin; do not follow unexpected redirects.
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
 
 class TDClient:
-    def __init__(self, cache_path, default_path=None, base_url=None, token=None, timeout=10):
+    def __init__(self, cache_path, default_path=None, base_url=None, timeout=10):
         self.cache_path = Path(cache_path)
         self.default_path = Path(default_path) if default_path else None
         self.base_url = (base_url or os.environ.get("TD_API_BASE_URL", "")).rstrip("/")
-        self.token = token if token is not None else os.environ.get("TD_API_TOKEN", "")
         self.timeout = timeout
         self._lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="toasteism-api")
@@ -115,9 +114,7 @@ class TDClient:
         if (url.scheme != "https" or not url.hostname or url.username or url.password
                 or url.query or url.fragment or url.path not in ("", "/")):
             raise ValueError("TD_API_BASE_URL must be an HTTPS origin")
-        if not self.token:
-            raise ValueError("TD_API_TOKEN missing")
-        req = Request(self.base_url + endpoint, headers={"Authorization": "Bearer " + self.token, "Accept": "application/json"})
+        req = Request(self.base_url + endpoint, headers={"Accept": "application/json"})
         with build_opener(_NoRedirect()).open(req, timeout=self.timeout) as response:
             if response.status != 200:
                 raise ValueError("Unexpected API status")

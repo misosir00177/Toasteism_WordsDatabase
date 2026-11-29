@@ -1,4 +1,4 @@
-// Cloudflare Workers: authenticated, read-only TouchDesigner API.
+// Cloudflare Workers: public, read-only TouchDesigner API.
 const SCHEMA = 1;
 const MAX_DOCS = 5000;
 const TOPIC = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -22,16 +22,6 @@ function b64url(bytes) {
   return btoa(s).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
 }
 const encode = value => b64url(encoder.encode(JSON.stringify(value)));
-async function authorized(request, secret) {
-  if (typeof secret !== 'string' || secret.length < 32) throw new ApiError(503, 'API_NOT_CONFIGURED');
-  const supplied = request.headers.get('Authorization') || '';
-  if (!supplied.startsWith('Bearer ') || supplied.length > 2048) return false;
-  const [a, b] = await Promise.all([supplied.slice(7), secret].map(s => crypto.subtle.digest('SHA-256', encoder.encode(s))));
-  const x = new Uint8Array(a), y = new Uint8Array(b);
-  let difference = 0;
-  for (let i = 0; i < x.length; i++) difference |= x[i] ^ y[i];
-  return difference === 0;
-}
 async function fetchJson(fetcher, url, options, allowed404 = false) {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 8000);
@@ -158,7 +148,6 @@ export function makeHandler({ store = makeFirestore, clock = () => new Date().to
       if (path === '/api/v1/health') return reply({ status: 'ok', schemaVersion: SCHEMA });
       const match = path.match(/^\/api\/v1\/topics\/([a-z0-9]+(?:-[a-z0-9]+)*)$/);
       if (!match && !['/api/v1/topics', '/api/v1/snapshot'].includes(path)) return reply({ error: 'NOT_FOUND' }, 404);
-      if (!await authorized(request, env.TD_API_TOKEN)) return reply({ error: 'UNAUTHORIZED' }, 401, { 'WWW-Authenticate': 'Bearer' });
       const db = store(env);
       if (path === '/api/v1/topics') return reply({ schemaVersion: SCHEMA, topics: await db.topics() });
       if (match) {
