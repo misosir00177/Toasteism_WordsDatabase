@@ -144,3 +144,26 @@ test('writer rejects a redirect without forwarding credentials',async()=>{
   await assert.rejects(db.createTopic('new','test'),{code:'UPSTREAM_UNAVAILABLE'});
   assert.equal(calls,2);
 });
+
+test('writer diagnostics distinguish OAuth, topic check and commit without leaking raw bodies',async(t)=>{
+  const logs=[];t.mock.method(console,'warn',msg=>logs.push(JSON.parse(msg)));
+  const oauth=makeWriter(fsEnv,async()=>json({error:'invalid_grant',error_description:'PRIVATE'},400));
+  await assert.rejects(oauth.createTopic('new','test'),{code:'UPSTREAM_UNAVAILABLE'});
+  const check=makeWriter(fsEnv,async(url)=>{
+    if(url.includes('oauth2.googleapis.com'))return json({access_token:'PRIVATE'});
+    return json({error:{status:'PERMISSION_DENIED',message:'PRIVATE',details:[{reason:'IAM_PERMISSION_DENIED',metadata:{token:'PRIVATE'}}]}},403);
+  });
+  await assert.rejects(check.createItems([{id:'one',fields:item}]),{code:'UPSTREAM_UNAVAILABLE'});
+  const commit=makeWriter(fsEnv,async(url)=>{
+    if(url.includes('oauth2.googleapis.com'))return json({access_token:'PRIVATE'});
+    if(url.includes('/topics/'))return json({name:'topic'});
+    return json({error:{status:'INVALID_ARGUMENT',message:'PRIVATE'}},400);
+  });
+  await assert.rejects(commit.createItems([{id:'one',fields:item}]),{code:'UPSTREAM_UNAVAILABLE'});
+  assert.deepEqual(logs,[
+    {event:'UPSTREAM_FAILURE',stage:'writer_oauth',httpStatus:400,code:'invalid_grant'},
+    {event:'UPSTREAM_FAILURE',stage:'writer_topic_check',httpStatus:403,code:'PERMISSION_DENIED',reason:'IAM_PERMISSION_DENIED'},
+    {event:'UPSTREAM_FAILURE',stage:'firestore_commit',httpStatus:400,code:'INVALID_ARGUMENT'}
+  ]);
+  assert.ok(!JSON.stringify(logs).includes('PRIVATE'));
+});

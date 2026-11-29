@@ -25,13 +25,18 @@ function b64url(bytes) {
 const encode = value => b64url(encoder.encode(JSON.stringify(value)));
 // Log only fixed labels, HTTP status and allowlisted Google error codes.
 const OAUTH_CODES = new Set(['invalid_grant','invalid_client','invalid_request','unauthorized_client','unsupported_grant_type','invalid_scope','access_denied','temporarily_unavailable','server_error']);
-const FIRESTORE_CODES = new Set(['PERMISSION_DENIED','UNAUTHENTICATED','NOT_FOUND','INVALID_ARGUMENT','FAILED_PRECONDITION','RESOURCE_EXHAUSTED','UNAVAILABLE','DEADLINE_EXCEEDED','INTERNAL','UNKNOWN','ABORTED','OUT_OF_RANGE','UNIMPLEMENTED','CANCELLED']);
+const FIRESTORE_CODES = new Set(['ALREADY_EXISTS','PERMISSION_DENIED','UNAUTHENTICATED','NOT_FOUND','INVALID_ARGUMENT','FAILED_PRECONDITION','RESOURCE_EXHAUSTED','UNAVAILABLE','DEADLINE_EXCEEDED','INTERNAL','UNKNOWN','ABORTED','OUT_OF_RANGE','UNIMPLEMENTED','CANCELLED']);
 const GOOGLE_REASONS = new Set(['SERVICE_DISABLED','IAM_PERMISSION_DENIED','ACCESS_TOKEN_SCOPE_INSUFFICIENT','RATE_LIMIT_EXCEEDED','BILLING_DISABLED','CONSUMER_INVALID']);
-function upstreamLog(data) {
+export function upstreamLog(data) {
   console.warn(JSON.stringify({ event: 'UPSTREAM_FAILURE', ...data }));
 }
-async function fetchJson(fetcher, url, options, allowed404 = false) {
-  const stage = url === TOKEN_URL ? 'google_oauth' : 'firestore_read';
+export function firestoreErrorInfo(body) {
+  const status = body?.error?.status;
+  const details = body?.error?.details;
+  const reason = Array.isArray(details) ? details.find(d => GOOGLE_REASONS.has(d?.reason))?.reason : undefined;
+  return { code: FIRESTORE_CODES.has(status) ? status : 'UNRECOGNIZED', ...(reason ? {reason} : {}) };
+}
+async function fetchJson(fetcher, url, options, allowed404 = false, stage = url === TOKEN_URL ? 'google_oauth' : 'firestore_read') {
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 8000);
   try {
@@ -43,7 +48,7 @@ async function fetchJson(fetcher, url, options, allowed404 = false) {
       let code = 'UNRECOGNIZED', reason;
       try {
         const body = await response.json();
-        if (stage === 'google_oauth' && OAUTH_CODES.has(body?.error)) code = body.error;
+        if ((stage === 'google_oauth' || stage === 'writer_oauth') && OAUTH_CODES.has(body?.error)) code = body.error;
         if (stage === 'firestore_read') {
           if (FIRESTORE_CODES.has(body?.error?.status)) code = body.error.status;
           const details = body?.error?.details;
@@ -63,7 +68,7 @@ async function fetchJson(fetcher, url, options, allowed404 = false) {
     throw new ApiError(502, 'UPSTREAM_UNAVAILABLE');
   } finally { clearTimeout(timer); }
 }
-export async function googleAccessToken(env, fetcher = fetch, now = Date.now()) {
+export async function googleAccessToken(env, fetcher = fetch, now = Date.now(), stage = 'google_oauth') {
   let account;
   try {
     account = JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON || '');
@@ -85,7 +90,7 @@ export async function googleAccessToken(env, fetcher = fetch, now = Date.now()) 
   const result = await fetchJson(fetcher, TOKEN_URL, {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt }),
-  });
+  }, false, stage);
   if (typeof result?.access_token !== 'string' || !result.access_token) invalid();
   return result.access_token;
 }

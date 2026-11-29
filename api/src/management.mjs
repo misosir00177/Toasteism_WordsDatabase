@@ -1,5 +1,5 @@
 // Only the management routes can obtain the separate write credential.
-import { ApiError, reply, googleAccessToken } from './index.mjs';
+import { ApiError, reply, googleAccessToken, upstreamLog, firestoreErrorInfo } from './index.mjs';
 const TOPIC = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const MAX_BATCH = 20, MAX_BODY = 65536;
@@ -102,20 +102,24 @@ export function makeWriter(env, fetcher=fetch) {
   const root='https://firestore.googleapis.com/v1/'+resource;
   let token;
   async function call(path,method='GET',body) {
-    token ||= googleAccessToken({...env,GOOGLE_SERVICE_ACCOUNT_JSON:env.GOOGLE_WRITE_SERVICE_ACCOUNT_JSON},fetcher);
+    token ||= googleAccessToken({...env,GOOGLE_SERVICE_ACCOUNT_JSON:env.GOOGLE_WRITE_SERVICE_ACCOUNT_JSON},fetcher,Date.now(),'writer_oauth');
     const access=await token;
+    const stage = path === ':commit' ? 'firestore_commit' : 'writer_topic_check';
     const ctrl=new AbortController(), timer=setTimeout(()=>ctrl.abort(),8000);
     try {
       const r=await fetcher(root+path,{method,headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
           ...(body===undefined?{}:{body:JSON.stringify(body)}),signal:ctrl.signal,redirect:'manual'});
       if(!r.ok){
-        let status;try{status=(await r.json()).error?.status;}catch{}
+        let info={code:'UNRECOGNIZED'};try{info=firestoreErrorInfo(await r.json());}catch{}
+        const status=info.code;
+        upstreamLog({stage,httpStatus:r.status,...info});
         if(r.status===404 || status==='NOT_FOUND') fail(404,'DOCUMENT_NOT_FOUND');
         if(r.status===409 || ['ALREADY_EXISTS','FAILED_PRECONDITION','ABORTED'].includes(status)) fail(409,'WRITE_CONFLICT');
         fail(502,'UPSTREAM_UNAVAILABLE');
       }
-      return await r.json();
-    } catch(e) {if(e instanceof ApiError) throw e;fail(502,'UPSTREAM_UNAVAILABLE');}
+      try { return await r.json(); }
+      catch { upstreamLog({stage,httpStatus:r.status,code:'INVALID_JSON'});fail(502,'UPSTREAM_UNAVAILABLE'); }
+    } catch(e) {if(e instanceof ApiError) throw e;upstreamLog({stage,code:ctrl.signal.aborted?'TIMEOUT':'NETWORK_ERROR'});fail(502,'UPSTREAM_UNAVAILABLE');}
     finally{clearTimeout(timer);}
   }
   async function checkTopics(list) {
