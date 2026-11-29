@@ -1,0 +1,2 @@
+TD_API_TOKEN=REPLACE_WITH_RANDOM_TOKEN_AT_LEAST_32_CHARACTERS
+GOOGLE_SERVICE_ACCOUNT_JSON='{"type":"service_account","project_id":"toasteismwordsdatabase","client_email":"REPLACE_ME","private_key":"REPLACE_ME"}'
