@@ -2,7 +2,7 @@
 import { ApiError, reply, googleAccessToken, upstreamLog, firestoreErrorInfo } from './index.mjs';
 const TOPIC = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-const MAX_BATCH = 20, MAX_BODY = 65536;
+const MAX_BATCH = 200, MAX_BODY = 65536;
 const CONTENT_FIELDS = ['topicId','text','sizeLevel','baseWeight','isActive'];
 const encoder = new TextEncoder();
 const fail = (status, code) => { throw new ApiError(status, code); };
