@@ -63,7 +63,7 @@ test('batch validation and one writer invocation for the whole batch',async()=>{
   assert.equal(r.status,200);
   assert.equal(calls.length,2);
   assert.equal(calls[1].args[0].length,2);
-  for(const items of [[],[body.items[0],body.items[0]],Array(21).fill(item),[body.items[0],{...item,sizeLevel:0}]]){
+  for(const items of [[],[body.items[0],body.items[0]],Array(201).fill(item),[body.items[0],{...item,sizeLevel:0}]]){
     assert.equal((await handle(req(url+'/batch','POST',{items}),env)).status,400);
   }
   assert.equal(calls.length,2);
